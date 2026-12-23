@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 비서실</title>
+<script src="config.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,"Malgun Gothic",sans-serif; background:#f4f5f7; color:#1c1e21; }
+  header { background:#fff; padding:14px 16px; border-bottom:1px solid #e3e5e8; display:flex; justify-content:space-between; align-items:center; }
+  header h1 { font-size:17px; margin:0; }
+  #logout { border:1px solid #ccc; background:#fff; border-radius:8px; padding:6px 10px; }
+  main { max-width:720px; margin:0 auto; padding:12px; }
+  .tabs { display:flex; gap:8px; margin-bottom:12px; }
+  .tabs button { flex:1; padding:10px; border-radius:10px; border:1px solid #d8dbe0; background:#fff; font-size:15px; }
+  .tabs button.on { background:#1c1e21; color:#fff; }
+  .card { background:#fff; border-radius:14px; padding:14px; margin-bottom:12px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .pill { border:1px solid #d8dbe0; background:#fff; border-radius:999px; padding:7px 14px; }
+  .pill.on { background:#1c1e21; color:#fff; }
+  textarea { width:100%; min-height:76px; border:1px solid #d8dbe0; border-radius:10px; padding:10px; font-size:15px; resize:vertical; }
+  .sendbtn { width:100%; margin-top:10px; padding:12px; border:0; border-radius:10px; background:#FEE500; font-size:16px; font-weight:700; }
+  .msg { display:flex; margin:10px 0; }
+  .msg.me { justify-content:flex-end; }
+  .bubble { max-width:82%; padding:10px 13px; border-radius:16px; white-space:pre-wrap; word-break:break-word; font-size:15px; line-height:1.45; }
+  .me .bubble { background:#FEE500; border-bottom-right-radius:4px; }
+  .pickle .bubble { background:#d9f5e8; border-bottom-left-radius:4px; }
+  .muse .bubble { background:#e7e2fb; border-bottom-left-radius:4px; }
+  .name { font-size:12px; color:#65676b; margin:0 4px 3px; }
+  .badge { text-align:center; font-size:13px; color:#65676b; margin:12px 0; }
+  .status { font-size:13px; color:#65676b; margin-top:8px; }
+  #login { max-width:360px; margin:18vh auto; text-align:center; }
+  @media (max-width:480px) { .bubble { max-width:88%; } main { padding:8px; } }
+</style>
+</head>
+<body>
+<div id="login" class="card">
+  <h1>AI 비서실</h1>
+  <p>Google 계정으로 로그인하세요.</p>
+  <div id="gbtn"></div>
+  <p class="status" id="login-status"></p>
+</div>
+<div id="app" hidden>
+  <header><h1>AI 비서실</h1><button id="logout">로그아웃</button></header>
+  <main>
+    <div class="tabs">
+      <button id="tab-office" class="on">비서실 지시</button>
+      <button id="tab-room">에이전트 채팅방</button>
+    </div>
+    <section id="panel-office" class="card">
+      <div class="row" id="target-row">
+        <span>대상</span>
+        <button class="pill on" data-target="agent-room">메타 뮤즈</button>
+        <button class="pill" data-target="pickle">피클 AI</button>
+      </div>
+      <textarea id="office-input" placeholder="지시 내용을 입력하세요"></textarea>
+      <button class="sendbtn" id="send-office">보내기</button>
+      <div class="status" id="office-status"></div>
+      <div id="office-replies"></div>
+    </section>
+    <section id="panel-room" hidden>
+      <div class="card">
+        <div class="row">
+          <button class="pill on" id="mode-single">💬 1회 질문</button>
+          <button class="pill" id="mode-meeting">🤝 자동 회의</button>
+          <span id="turns" hidden>
+            <button class="pill on" data-turns="4">4턴</button>
+            <button class="pill" data-turns="6">6턴</button>
+            <button class="pill" data-turns="8">8턴</button>
+          </span>
+        </div>
+        <textarea id="room-input" placeholder="질문을 입력하세요"></textarea>
+        <button class="sendbtn" id="send">보내기</button>
+        <div class="status" id="room-status"></div>
+      </div>
+      <div class="card"><div id="feed"></div></div>
+    </section>
+  </main>
+</div>
+<script>
+const CFG = window.AI_OFFICE_CONFIG;
+let target = sessionStorage.getItem("target") || "agent-room";
+let meeting = sessionStorage.getItem("meeting") === "1";
+let turns = +(sessionStorage.getItem("turns") || 4);
+const $ = id => document.getElementById(id);
+const token = () => sessionStorage.getItem("session_token");
+async function api(path, body) {
+  const r = await fetch(CFG.RELAY_URL + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + token() },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  if (r.status === 401) { logout(); throw new Error("로그인이 만료됐습니다"); }
+  if (!r.ok) throw new Error("요청 실패 " + r.status);
+  return r.json();
+}
+function logout() { sessionStorage.removeItem("session_token"); $("app").hidden = true; $("login").hidden = false; }
+$("logout").onclick = logout;
+async function onGoogle(resp) {
+  try {
+    const r = await fetch(CFG.RELAY_URL + "/api/auth/google", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id_token: resp.credential })
+    });
+    if (!r.ok) throw new Error("로그인 거부 " + r.status);
+    const d = await r.json();
+    sessionStorage.setItem("session_token", d.session_token);
+    showApp();
+  } catch (e) { $("login-status").textContent = e.message; }
+}
+function showApp() { $("login").hidden = true; $("app").hidden = false; refreshOffice(); refreshFeed(); }
+window.onload = () => {
+  google.accounts.id.initialize({ client_id: CFG.GOOGLE_CLIENT_ID, callback: onGoogle });
+  google.accounts.id.renderButton($("gbtn"), { theme: "outline", size: "large" });
+  if (token()) showApp();
+};
+$("tab-office").onclick = () => switchTab(true);
+$("tab-room").onclick = () => switchTab(false);
+function switchTab(office) {
+  $("panel-office").hidden = !office; $("panel-room").hidden = office;
+  $("tab-office").classList.toggle("on", office);
+  $("tab-room").classList.toggle("on", !office);
+}
+document.querySelectorAll("#target-row .pill").forEach(b => {
+  b.classList.toggle("on", b.dataset.target === target);
+  b.onclick = () => { target = b.dataset.target; sessionStorage.setItem("target", target);
+    document.querySelectorAll("#target-row .pill").forEach(x => x.classList.toggle("on", x === b)); };
+});
+$("send-office").onclick = async () => {
+  const message = $("office-input").value.trim(); if (!message) return;
+  await api("/api/muse-chat/send", { message, source: target, meeting_turns: 1 });
+  $("office-input").value = "";
+  $("office-status").textContent = "전달했습니다. 다음 답변을 기다려요.";
+};
+function escapeHtml(s) { return s.replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function bubble(i) {
+  const who = i.source === "pickle" ? ["pickle", "피클 AI"] : ["muse", "메타 뮤즈"];
+  return '<div class="msg ' + who[0] + '"><div><div class="name">' + who[1] +
+    (i.meeting_id ? " · 회의 " + i.turn_index + "/" + i.max_turns : "") +
+    '</div><div class="bubble">' + escapeHtml(i.reply) + "</div></div></div>";
+}
+async function refreshOffice() {
+  if (!token()) return;
+  try {
+    const d = await api("/api/muse-chat/replies", {});
+    $("office-replies").innerHTML = d.items.map(bubble).join("");
+    if (d.items.length) await api("/api/muse-chat/ack", { ids: d.items.map(i => i.id) });
+  } catch (e) {}
+}
+setInterval(refreshOffice, 25000);
+function syncMode() {
+  $("mode-single").classList.toggle("on", !meeting);
+  $("mode-meeting").classList.toggle("on", meeting);
+  $("turns").hidden = !meeting;
+  document.querySelectorAll("[data-turns]").forEach(b => b.classList.toggle("on", +b.dataset.turns === turns));
+  $("room-input").placeholder = meeting ? "회의 주제를 입력하세요 (" + turns + "턴 자동 회의)" : "질문을 입력하세요";
+}
+$("mode-single").onclick = () => { meeting = false; sessionStorage.setItem("meeting", "0"); syncMode(); };
+$("mode-meeting").onclick = () => { meeting = true; sessionStorage.setItem("meeting", "1"); syncMode(); };
+document.querySelectorAll("[data-turns]").forEach(b => b.onclick = () => { turns = +b.dataset.turns; sessionStorage.setItem("turns", turns); syncMode(); });
+syncMode();
+$("send").onclick = async () => {
+  const message = $("room-input").value.trim(); if (!message) return;
+  await api("/api/muse-chat/send", { message, source: "agent-room", meeting_turns: meeting ? turns : 1 });
+  $("room-input").value = "";
+  $("room-status").textContent = "다음 답변을 기다려요.";
+  refreshFeed();
+};
+async function refreshFeed() {
+  if (!token()) return;
+  try {
+    const d = await api("/api/agent-chat/feed");
+    $("feed").innerHTML = d.items.map(i => {
+      const head = i.message.match(/^\[자동 회의 (\d+)\/(\d+)\] 주제: /);
+      if (head && +head[1] > 1)
+        return '<div class="badge">🤝 회의 ' + head[1] + "/" + head[2] + " · " +
+          (i.source === "pickle" ? "피클AI" : "메타 뮤즈") + "에게 전달 중</div>" + (i.reply ? bubble(i) : "");
+      const text = head ? i.message.slice(head[0].length) : i.message;
+      const mine = '<div class="msg me"><div><div class="name">나' +
+        (i.meeting_id ? " · 회의 " + i.turn_index + "/" + i.max_turns : "") +
+        '</div><div class="bubble">' + escapeHtml(text) + "</div></div></div>";
+      return mine + (i.reply ? bubble(i) : "");
+    }).join("");
+    $("room-status").textContent = d.items.some(i => i.status === "pending") ? "다음 답변을 기다려요." : "";
+  } catch (e) {}
+}
+setInterval(refreshFeed, 28000);
+</script>
+</body>
+</html>
