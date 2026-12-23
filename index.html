@@ -104,7 +104,11 @@ async function onGoogle(resp) {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ id_token: resp.credential })
     });
-    if (!r.ok) throw new Error("로그인 거부 " + r.status);
+    if (!r.ok) {
+      let detail = "";
+      try { detail = (await r.json()).detail || ""; } catch (e) {}
+      throw new Error("로그인 거부 " + r.status + (detail ? ": " + detail : ""));
+    }
     const d = await r.json();
     sessionStorage.setItem("session_token", d.session_token);
     showApp();
